@@ -9,7 +9,7 @@
 <b>leash</b> is a claude code config that delegates work to haiku<br>
 sub-agents with instructions & hooks that inform them of<br>
 their context window, steers them towards finishing tasks,<br>
-ideally before reaching their long-context threshold.<br>
+and wraps up before reaching their long-context threshold.<br>
 
 when haiku 5.5 reaches 100k context, its api rates jump by<br>
 5x for the whole request. cached tokens also count towards<br>
