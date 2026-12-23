@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Leash CLI. Works from the checkout or the installed bin directory."""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude').expanduser()
+
+
+def doctor():
+    failures = []
+
+    def check(ok, label):
+        print(('  OK  ' if ok else 'FAIL  ') + label)
+        if not ok:
+            failures.append(label)
+
+    print(f'Claude configuration at {CONFIG}')
+    cli = shutil.which('claude')
+    version = ''
+    if cli:
+        version = subprocess.run([cli, '--version'], text=True, capture_output=True).stdout.strip()
+    parts = re.search(r'(\d+)\.(\d+)\.(\d+)', version)
+    check(parts and tuple(map(int, parts.groups())) >= (2, 1, 296),
+          f'Claude Code 2.1.296+ for agent compaction ({version or "not found"})')
+    settings = CONFIG / 'settings.json'
+    if settings.is_file():
+        try:
+            values = json.loads(settings.read_text())
+            check(not values.get('disableAllHooks'), 'User settings permit hooks')
+        except (OSError, ValueError, AttributeError):
+            check(False, 'Could read user settings as JSON')
+    check((CONFIG / 'bin/leash').is_file() and os.access(CONFIG / 'bin/leash', os.X_OK),
+          'Executable bin/leash')
+    for name in ('engineer', 'scout', 'verifier'):
+        path = CONFIG / 'agents' / (name + '.md')
+        try:
+            header = path.read_text().split('---', 2)[1:2]
+        except (OSError, UnicodeError):
+            header = []
+        text = header[0] if header else ''
+        expected = ['model: haiku', 'autoCompactWindow: 128000', 'PreToolUse:',
+                    'PostToolUse:', 'Read|Grep', '${CLAUDE_CONFIG_DIR:-$HOME/.claude}']
+        if name == 'engineer':
+            expected.append('hooks/guard_git.py')
+        check(all(s in text for s in expected) and text.count('hooks/headroom.py') == 2,
+              f'{name} model, window and hook declarations')
+    for name in ('headroom.py', 'guard_git.py', 'leash_stats.py'):
+        check((CONFIG / 'hooks' / name).is_file(), f'hooks/{name}')
+    hook = CONFIG / 'hooks/headroom.py'
+    if hook.is_file():
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / 'subagents/agent-probe.jsonl'
+            log.parent.mkdir()
+            log.write_text(json.dumps({'type': 'assistant', 'message': {'usage': {
+                'input_tokens': 1000, 'cache_read_input_tokens': 81000}}}) + '\n')
+            for event, field in [('PreToolUse', 'updatedInput'), ('PostToolUse', 'additionalContext')]:
+                payload = {'agent_id': 'probe', 'transcript_path': str(log),
+                           'hook_event_name': event, 'tool_name': 'Read',
+                           'tool_input': {'file_path': 'example.txt'}}
+                result = subprocess.run([sys.executable, str(hook)], input=json.dumps(payload),
+                                        text=True, capture_output=True,
+                                        env={**os.environ, 'CLAUDE_CONFIG_DIR': tmp, 'HOME': tmp})
+                try:
+                    output = json.loads(result.stdout)['hookSpecificOutput']
+                    ok = result.returncode == 0 and output['hookEventName'] == event and field in output
+                except (ValueError, KeyError, TypeError):
+                    ok = False
+                check(ok, f'{event} synthetic 82K transcript')
+    if failures:
+        print('Check the config directory and run ./install.sh --dry-run from the checkout.')
+    return int(bool(failures))
+
+
+def main(args):
+    if args and args[0] == 'stats':
+        sys.dont_write_bytecode = True
+        sys.path.insert(0, str(ROOT / 'hooks'))
+        import leash_stats
+        return leash_stats.main(args[1:])
+    if args == ['doctor']:
+        return doctor()
+    print('Usage: leash stats [PATH] [--days N] [--subagents] [--json]\n       leash doctor')
+    return 0 if args in ([], ['-h'], ['--help']) else 2
+
+
+if __name__ == '__main__':
+    raise SystemExit(main(sys.argv[1:]))

@@ -1,0 +1,5 @@
+backups/
+*.debug
+settings.local.json
+.credentials.json
+__pycache__/
